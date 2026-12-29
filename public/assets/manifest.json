@@ -12,12 +12,23 @@
     "roof_red",
     "tree",
     "ore_copper",
-    "mining_rig"
+    "mining_rig",
+    "crop_sprout",
+    "crop_turnip_ready",
+    "crop_berry_ready",
+    "fence",
+    "workbench",
+    "furnace",
+    "shop_counter",
+    "ore_iron"
   ],
   "characters": [
     "hero",
     "npc_martha",
-    "npc_boris"
+    "npc_boris",
+    "hero_step1",
+    "hero_step2",
+    "slime"
   ],
   "itemsCount": 11
 }

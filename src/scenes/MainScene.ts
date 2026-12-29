@@ -4,6 +4,7 @@ import { PlayerModule } from '../modules/player/PlayerModule';
 import { EstateModule } from '../modules/estate/EstateModule';
 import { EconomyModule } from '../modules/economy/EconomyModule';
 import { SocialUiModule } from '../modules/social_ui/SocialUiModule';
+import { AudioModule } from '../modules/audio/AudioModule';
 import { eventBus } from '../shared/eventBus';
 import { gameStore } from '../shared/gameState';
 
@@ -13,6 +14,7 @@ export class MainScene extends Phaser.Scene {
   private estate!: EstateModule;
   private economy!: EconomyModule;
   private socialUi!: SocialUiModule;
+  private audioModule!: AudioModule;
   private clockAccumulator = 0;
 
   constructor() {
@@ -20,23 +22,32 @@ export class MainScene extends Phaser.Scene {
   }
 
   create(): void {
-    this.world = new WorldModule(this);
-    this.player = new PlayerModule(this);
-    this.estate = new EstateModule(this);
+    this.audioModule = new AudioModule();
     this.economy = new EconomyModule();
-    this.socialUi = new SocialUiModule(this);
+    this.world = new WorldModule(this);
+    this.player = new PlayerModule(this, this.audioModule);
+    this.estate = new EstateModule(this);
+    this.socialUi = new SocialUiModule(this, this.economy, this.audioModule, this.player);
 
+    this.audioModule.create();
+    this.economy.create();
     this.world.create();
     this.player.create(this.world.collisionLayer);
     this.estate.create();
-    this.economy.create();
     this.socialUi.create();
+
+    // Применить стартовое освещение и часы на 08:00
+    eventBus.emit('time:tick', { time: { ...gameStore.get().time } });
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.audioModule.destroy();
+    });
   }
 
   update(_time: number, delta: number): void {
     this.player.update();
 
-    // 1 game minute every 1.5 real seconds
+    // 10 игровых минут каждые 1.5 реальные секунды
     this.clockAccumulator += delta;
     if (this.clockAccumulator >= 1500) {
       this.clockAccumulator -= 1500;
@@ -55,7 +66,7 @@ export class MainScene extends Phaser.Scene {
         }
       });
       const current = gameStore.get().time;
-      eventBus.emit('time:tick', { time: current });
+      eventBus.emit('time:tick', { time: { ...current } });
       if (triggeredNewDay) {
         eventBus.emit('time:newDay', { day: current.day });
         gameStore.save();

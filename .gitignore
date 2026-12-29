@@ -1,6 +1,12 @@
 node_modules/
 dist/
+coverage/
+playwright-report/
+test-results/
+__pycache__/
+*.pyc
 .DS_Store
 *.log
 .env
 .env.*
+.pytest_cache/
