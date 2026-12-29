@@ -1,0 +1,23 @@
+{
+  "tileSize": 16,
+  "tiles": [
+    "grass",
+    "grass_flower",
+    "path",
+    "water",
+    "soil_tilled",
+    "soil_watered",
+    "stone_floor",
+    "wall_wood",
+    "roof_red",
+    "tree",
+    "ore_copper",
+    "mining_rig"
+  ],
+  "characters": [
+    "hero",
+    "npc_martha",
+    "npc_boris"
+  ],
+  "itemsCount": 11
+}
