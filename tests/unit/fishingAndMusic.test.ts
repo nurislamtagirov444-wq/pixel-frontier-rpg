@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FishingModule, FISH_TYPES, isNearPond } from '../../src/modules/fishing/FishingModule';
+import {
+  FishingModule,
+  FISH_TYPES,
+  isNearPond,
+  isOnPondShore,
+  isWaterTile,
+} from '../../src/modules/fishing/FishingModule';
 import { MusicModule } from '../../src/modules/audio/MusicModule';
 import { gameStore } from '../../src/shared/gameState';
 import { eventBus } from '../../src/shared/eventBus';
@@ -10,19 +16,49 @@ describe('FishingModule', () => {
   beforeEach(() => {
     localStorage.clear();
     gameStore.reset();
+    document.body.innerHTML = '<div id="ui-root"></div>';
     fishing = new FishingModule();
     fishing.create();
   });
 
   afterEach(() => {
     fishing.destroy();
+    document.body.innerHTML = '';
   });
 
-  it('detects pond proximity accurately', () => {
+  it('strictly separates pond water tiles from surrounding land tiles', () => {
+    expect(isWaterTile(22, 13)).toBe(true);
+    expect(isWaterTile(26, 16)).toBe(true);
+    expect(isWaterTile(21, 13)).toBe(false);
+    expect(isWaterTile(27, 17)).toBe(false);
+    expect(isWaterTile(10, 10)).toBe(false);
+
+    expect(isOnPondShore(21, 13)).toBe(true);
+    expect(isOnPondShore(22, 12)).toBe(true);
+    expect(isOnPondShore(22, 13)).toBe(false); // standing inside water is not shore
     expect(isNearPond(22, 13)).toBe(true);
-    expect(isNearPond(21, 13)).toBe(true);
-    expect(isNearPond(27, 17)).toBe(true);
-    expect(isNearPond(10, 10)).toBe(false);
+    expect(isNearPond(21, 13)).toBe(false);
+  });
+
+  it('blocks fishing on land and allows casting only from shore into pond water', () => {
+    // Default spawn is in village (12, 10) — far from pond
+    expect(fishing.openMinigame()).toBe(false);
+    expect(fishing.openMinigame(12, 11)).toBe(false);
+    expect(fishing.openMinigame(22, 13)).toBe(false); // too far away from water
+
+    // Move player to dry shore at (21, 13), facing water at (22, 13)
+    gameStore.update((s) => {
+      s.player.x = 21.5 * 16;
+      s.player.y = 13.5 * 16;
+    });
+    expect(fishing.canCastInto(21, 14)).toBe(false); // land tile
+    expect(fishing.canCastInto(22, 13)).toBe(true); // water tile
+    expect(fishing.openMinigame(22, 13)).toBe(true);
+    expect(document.querySelector('.pf-fish-overlay')).not.toBeNull();
+    // Ensure no Unicode emoji in fishing UI
+    const uiText = document.querySelector('.pf-fish-overlay')?.textContent ?? '';
+    expect(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u.test(uiText)).toBe(false);
+    fishing.closeMinigame();
   });
 
   it('catches fish in green zone, misses outside, and spends energy', () => {

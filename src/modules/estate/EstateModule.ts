@@ -11,6 +11,7 @@ import { eventBus } from '../../shared/eventBus';
 import { gameStore } from '../../shared/gameState';
 import { ITEMS } from '../../shared/itemDatabase';
 import { TILE_SIZE } from '../world/WorldModule';
+import { DRILL_ZONE, type ZoneId } from '../world/ZoneManager';
 
 type GameState = ReturnType<typeof gameStore.get>;
 type FarmPlotState = GameState['farmPlots'][number];
@@ -71,7 +72,12 @@ const ENERGY_COST = {
 } as const;
 
 const GARDEN_ZONE: TileZone = { minX: 4, maxX: 11, minY: 11, maxY: 16 };
-const QUARRY_ZONE: TileZone = { minX: 19, maxX: 26, minY: 3, maxY: 8 };
+const QUARRY_ZONE: TileZone = {
+  minX: DRILL_ZONE[0],
+  minY: DRILL_ZONE[1],
+  maxX: DRILL_ZONE[2],
+  maxY: DRILL_ZONE[3],
+};
 
 const HARVEST_XP = 15;
 const MINING_XP = 12;
@@ -85,7 +91,7 @@ const RIG_KIT_ID = 'mining_rig_kit';
 const RIG_START_TIER = 1;
 const RIG_START_CAPACITY = 12;
 const RIG_ORE_PER_TIER = 2;
-const IRON_RIG_MIN_X = 23;
+const IRON_RIG_MIN_X = 16;
 
 const TOAST_COLORS: Record<ToastType, string> = {
   success: '#4ade80',
@@ -94,10 +100,10 @@ const TOAST_COLORS: Record<ToastType, string> = {
 };
 
 const ORE_VEINS: readonly OreVeinConfig[] = [
-  { tileX: 20, tileY: 4, itemId: 'copper_ore', frame: FRAME.oreCopper },
-  { tileX: 24, tileY: 4, itemId: 'copper_ore', frame: FRAME.oreCopper },
-  { tileX: 25, tileY: 7, itemId: 'iron_ore', frame: FRAME.oreIron },
-  { tileX: 20, tileY: 7, itemId: 'iron_ore', frame: FRAME.oreIron },
+  { tileX: 10, tileY: 6, itemId: 'copper_ore', frame: FRAME.oreCopper },
+  { tileX: 11, tileY: 12, itemId: 'copper_ore', frame: FRAME.oreCopper },
+  { tileX: 20, tileY: 6, itemId: 'iron_ore', frame: FRAME.oreIron },
+  { tileX: 19, tileY: 12, itemId: 'iron_ore', frame: FRAME.oreIron },
 ];
 
 function isInZone(x: number, y: number, zone: TileZone): boolean {
@@ -162,6 +168,7 @@ export class EstateModule {
   private plotsSignature: string | null = null;
   private rigsSignature: string | null = null;
   private active = false;
+  private zone: ZoneId = 'village';
 
   constructor(scene: Phaser.Scene) {
     this.scene = scene;
@@ -181,6 +188,17 @@ export class EstateModule {
     this.redrawAll();
   }
 
+  /** Грядки живут только в деревне, жилы и буры — только в карьере. */
+  setZone(zone: ZoneId): void {
+    if (zone === this.zone) {
+      return;
+    }
+    this.zone = zone;
+    if (this.active) {
+      this.redrawAll();
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // События
   // ---------------------------------------------------------------------------
@@ -195,9 +213,9 @@ export class EstateModule {
       return;
     }
 
-    if (isInZone(point.x, point.y, GARDEN_ZONE)) {
+    if (this.zone === 'village' && isInZone(point.x, point.y, GARDEN_ZONE)) {
       this.interactGarden(point.x, point.y);
-    } else if (isInZone(point.x, point.y, QUARRY_ZONE)) {
+    } else if (this.zone === 'quarry') {
       this.interactQuarry(point.x, point.y);
     }
   };
@@ -391,6 +409,15 @@ export class EstateModule {
   // ---------------------------------------------------------------------------
 
   private interactQuarry(tileX: number, tileY: number): void {
+    // Бур проверяется первым и вне буровой зоны: в старых сохранениях
+    // буры стоят по прежним координатам и должны оставаться доступными.
+    const state = gameStore.get();
+    const rig = this.findRig(state, tileX, tileY);
+    if (rig) {
+      this.collectFromRig(rig);
+      return;
+    }
+
     const vein = this.veins.find(
       (candidate) => candidate.tileX === tileX && candidate.tileY === tileY,
     );
@@ -399,15 +426,8 @@ export class EstateModule {
       return;
     }
 
-    const state = gameStore.get();
-    const rig = this.findRig(state, tileX, tileY);
-    if (rig) {
-      this.collectFromRig(rig);
-      return;
-    }
-
     const slot = state.inventory[state.selectedSlot];
-    if (slot && slot.itemId === RIG_KIT_ID) {
+    if (slot && slot.itemId === RIG_KIT_ID && isInZone(tileX, tileY, QUARRY_ZONE)) {
       this.placeRig(tileX, tileY);
     }
   }
@@ -537,6 +557,9 @@ export class EstateModule {
 
   private drawPlots(plots: readonly FarmPlotState[]): void {
     this.clearPlots();
+    if (this.zone !== 'village') {
+      return;
+    }
 
     for (const plot of plots) {
       const x = tileCenter(plot.tileX);
@@ -585,6 +608,9 @@ export class EstateModule {
 
   private drawRigs(rigs: readonly MiningRigState[]): void {
     this.clearRigs();
+    if (this.zone !== 'quarry') {
+      return;
+    }
 
     for (const rig of rigs) {
       const x = tileCenter(rig.tileX);
@@ -612,6 +638,9 @@ export class EstateModule {
 
   private drawVeins(): void {
     this.clearVeins();
+    if (this.zone !== 'quarry') {
+      return;
+    }
 
     for (const vein of this.veins) {
       vein.sprite = this.scene.add

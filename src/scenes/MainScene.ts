@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
-import { WorldModule } from '../modules/world/WorldModule';
+import { WorldModule, TILE_SIZE, MAP_WIDTH, MAP_HEIGHT, type ZoneId } from '../modules/world/WorldModule';
+import { getPortal } from '../modules/world/ZoneManager';
 import { PlayerModule } from '../modules/player/PlayerModule';
 import { EstateModule } from '../modules/estate/EstateModule';
 import { EconomyModule } from '../modules/economy/EconomyModule';
@@ -16,6 +17,8 @@ import { HeroProgressModule } from '../modules/progression/HeroProgressModule';
 import { FishingModule } from '../modules/fishing/FishingModule';
 import { eventBus } from '../shared/eventBus';
 import { gameStore } from '../shared/gameState';
+
+const PORTAL_COOLDOWN_MS = 650;
 
 export class MainScene extends Phaser.Scene {
   private world!: WorldModule;
@@ -34,6 +37,8 @@ export class MainScene extends Phaser.Scene {
   private heroProgress!: HeroProgressModule;
   private fishing!: FishingModule;
   private clockAccumulator = 0;
+  private lastPortalAt = 0;
+  private transitioning = false;
 
   constructor() {
     super('MainScene');
@@ -46,13 +51,27 @@ export class MainScene extends Phaser.Scene {
     this.world = new WorldModule(this);
     this.player = new PlayerModule(this, this.audioModule);
     this.estate = new EstateModule(this);
-    this.dungeon = new DungeonModule(this);
+    this.dungeon = new DungeonModule(this, {
+      onEnter: () => {
+        this.applyZoneVisibility('dungeon');
+        this.musicModule.playTrack('mine');
+      },
+      onExit: () => {
+        if (!this.transitioning) {
+          this.switchZone('quarry', { x: 15, y: 4 });
+        }
+      },
+    });
     this.weather = new WeatherModule(this);
     this.industrialMining = new IndustrialMiningModule();
     this.tradeEmpire = new TradeEmpireModule();
     this.villageLife = new VillageLifeModule();
     this.heroProgress = new HeroProgressModule();
-    this.fishing = new FishingModule();
+    this.fishing = new FishingModule({
+      scene: this,
+      canFishHere: () => this.world.getZone() === 'village' && !this.dungeon.isActive(),
+      canFishAt: (tileX, tileY) => this.world.isWaterTile(tileX, tileY),
+    });
 
     this.socialUi = new SocialUiModule(this, this.economy, this.audioModule, this.player);
     this.sprint2Ui = new Sprint2UiModule(this, {
@@ -71,6 +90,7 @@ export class MainScene extends Phaser.Scene {
     this.economy.create();
     this.world.create();
     this.player.create(this.world.collisionLayer);
+    this.dungeon.bindPlayer(this.player.sprite);
     this.estate.create();
     this.weather.create();
     this.industrialMining.create();
@@ -81,17 +101,25 @@ export class MainScene extends Phaser.Scene {
     this.socialUi.create();
     this.sprint2Ui.create();
 
-    const offDungeonInteract = eventBus.on('player:interact', ({ tileX, tileY }) => {
+    const offMove = eventBus.on('player:moved', ({ tileX, tileY }) => {
+      this.tryPortal(tileX, tileY);
+    });
+
+    const offInteract = eventBus.on('player:interact', ({ tileX, tileY }) => {
       if (this.dungeon.isActive()) {
-        this.dungeon.attackAt(tileX, tileY);
+        this.dungeon.interactAt(tileX, tileY);
+        return;
       }
+      this.tryPortal(tileX, tileY);
     });
 
     // Применить стартовое освещение и часы на 08:00
     eventBus.emit('time:tick', { time: { ...gameStore.get().time } });
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      offDungeonInteract();
+      offMove();
+      offInteract();
+      this.transitioning = true;
       this.dungeon.exit();
       this.weather.destroy();
       this.industrialMining.destroy();
@@ -104,10 +132,79 @@ export class MainScene extends Phaser.Scene {
     });
   }
 
+  private applyZoneVisibility(zone: ZoneId): void {
+    this.world.setZone(zone);
+    this.estate.setZone(zone);
+    this.socialUi.setZone(zone);
+    this.sprint2Ui.setZone(zone);
+    this.weather.setVisible(zone !== 'dungeon');
+  }
+
+  private tryPortal(tileX: number, tileY: number): void {
+    if (this.transitioning || performance.now() - this.lastPortalAt < PORTAL_COOLDOWN_MS) return;
+    const zone = this.world.getZone();
+    if (zone === 'dungeon') return;
+
+    const portal = getPortal(zone, tileX, tileY);
+    if (!portal) return;
+
+    this.lastPortalAt = performance.now();
+    if (portal.to === 'dungeon') {
+      this.transitioning = true;
+      this.fishing.closeMinigame();
+      this.dungeon.enter(1);
+      this.transitioning = false;
+      return;
+    }
+
+    this.switchZone(portal.to, portal.spawn);
+  }
+
+  private switchZone(target: ZoneId, spawnTile?: { x: number; y: number }): void {
+    if (this.transitioning || target === 'dungeon') return;
+    this.transitioning = true;
+    this.lastPortalAt = performance.now();
+    this.fishing.closeMinigame();
+
+    if (this.dungeon.isActive()) {
+      this.dungeon.exit();
+    }
+
+    this.applyZoneVisibility(target);
+
+    const sx = (spawnTile?.x ?? (target === 'village' ? 12 : 2)) + 0.5;
+    const sy = (spawnTile?.y ?? (target === 'village' ? 10 : 9)) + 0.5;
+    const px = sx * TILE_SIZE;
+    const py = sy * TILE_SIZE;
+
+    this.player.sprite.setPosition(px, py);
+    this.player.sprite.setVelocity(0, 0);
+    this.physics.world.setBounds(0, 0, MAP_WIDTH * TILE_SIZE, MAP_HEIGHT * TILE_SIZE);
+    this.cameras.main.setBounds(0, 0, MAP_WIDTH * TILE_SIZE, MAP_HEIGHT * TILE_SIZE);
+    gameStore.update((s) => {
+      s.player.x = px;
+      s.player.y = py;
+    });
+
+    const hour = gameStore.get().time.hour;
+    this.musicModule.playTrack(hour >= 20 || hour <= 5 ? 'village_night' : 'village_day');
+
+    eventBus.emit('toast:show', {
+      text:
+        target === 'quarry'
+          ? 'Горный карьер: жилы руды, авто-буры и вход в шахту.'
+          : 'Деревня: дом, сад, лавка, кузница и пруд.',
+      color: target === 'quarry' ? '#bae6fd' : '#4ade80',
+    });
+
+    this.transitioning = false;
+  }
+
   update(_time: number, delta: number): void {
     this.player.update();
-    this.weather.update(delta);
-    if (this.dungeon.isActive()) {
+    if (!this.dungeon.isActive()) {
+      this.weather.update(delta);
+    } else {
       this.dungeon.update(delta, this.player.sprite.x, this.player.sprite.y);
     }
 

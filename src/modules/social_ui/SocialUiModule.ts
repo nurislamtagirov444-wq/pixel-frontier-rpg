@@ -1,16 +1,17 @@
 // src/modules/social_ui/SocialUiModule.ts
-// Рабочий №5 (собрано Координатором):
-//  - NPC спрайты и подписи имён в Phaser;
-//  - пиксельный HUD, Hotbar (6 слотов), модальные окна (Инвентарь, Крафт, NPC Магазин/Подарки, Классы);
-//  - кнопка звука, кнопка сна, кнопка сохранения, всплывающие тосты;
-//  - адаптивная вёрстка для ПК и мобильных экранов.
+// Рабочий №5 + доработка v0.3:
+//  - NPC спрайты и подписи имён (видны и активны ТОЛЬКО в зоне 'village');
+//  - Пиксельный верхний док #pf-top-dock (исключает перекрытие с панелью мира на телефоне);
+//  - НОЛЬ Unicode-эмодзи: все иконки из public/assets/ui_icons.png через uiIcon();
+//  - Hotbar (6 слотов), модальные окна (Инвентарь, Крафт, NPC Магазин/Подарки, Классы).
 
 import Phaser from 'phaser';
 import type { NpcState, PlayerClassId, PlayerState } from '../../shared/types';
 import { eventBus } from '../../shared/eventBus';
 import { gameStore } from '../../shared/gameState';
 import { ITEMS, RECIPES } from '../../shared/itemDatabase';
-import { TILE_SIZE } from '../world/WorldModule';
+import { uiIcon } from '../../shared/uiIcons';
+import { TILE_SIZE, type ZoneId } from '../world/WorldModule';
 import { CLASS_BONUSES } from '../player/PlayerModule';
 import type { SoundId } from '../audio/AudioModule';
 
@@ -68,50 +69,61 @@ const CSS = `
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 60;
   font-family: 'Pixelify Sans', monospace;
   color: #f4f1ea;
 }
-#social-ui-layer button {
-  font-family: inherit;
+#social-ui-layer button,
+#pf-top-dock button,
+.pf-backdrop button {
+  font-family: 'Pixelify Sans', monospace;
   cursor: pointer;
+}
+#pf-top-dock {
+  position: fixed;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  z-index: 66;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+  font-family: 'Pixelify Sans', monospace;
 }
 .pf-hud {
   pointer-events: auto;
-  position: fixed;
-  top: 8px;
-  left: 8px;
-  right: 8px;
+  position: static;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  background: rgba(24, 20, 36, 0.92);
+  gap: 5px 8px;
+  padding: 6px 10px;
+  background: rgba(24, 20, 36, 0.94);
   border: 2px solid #8a74bd;
   border-radius: 8px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
-  font-size: 14px;
+  font-size: 13px;
 }
 .pf-stats {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 5px;
 }
 .pf-stat-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
+  gap: 4px;
+  padding: 2px 7px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(186, 166, 232, 0.25);
   border-radius: 5px;
+  white-space: nowrap;
 }
 .pf-bar {
-  width: 68px;
-  height: 10px;
+  width: 48px;
+  height: 8px;
   background: #120f1c;
   border: 1px solid #5d4f80;
   border-radius: 3px;
@@ -125,36 +137,44 @@ const CSS = `
 .pf-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 4px;
 }
 .pf-btn {
-  padding: 5px 10px;
-  background: #2e2645;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 8px;
+  background: linear-gradient(180deg, #3a3058 0%, #2a2240 100%);
   color: #f6eedc;
-  border: 2px solid #7d6bb0;
+  border: 2px solid #8c77c4;
   border-radius: 6px;
-  font-size: 13px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 0 rgba(0, 0, 0, 0.4);
+  font-size: 12px;
   font-weight: 700;
-  transition: transform 0.08s ease, background 0.15s ease;
+  line-height: 1.1;
+  transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
 }
-.pf-btn:hover { background: #3e345c; border-color: #facc15; }
-.pf-btn:active { transform: scale(0.96); }
+.pf-btn:hover { background: linear-gradient(180deg, #483b6e 0%, #372c54 100%); border-color: #facc15; }
+.pf-btn:active { transform: translateY(1px); box-shadow: 0 1px 0 rgba(0, 0, 0, 0.4); }
 .pf-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.pf-btn-gold { background: #594417; border-color: #eab308; color: #fff6d6; }
-.pf-btn-gold:hover { background: #73581d; }
-.pf-btn-green { background: #1d4a2f; border-color: #4ade80; color: #dcfce7; }
-.pf-btn-green:hover { background: #26613e; }
+.pf-btn-icon-only { padding: 4px 6px; }
+.pf-btn-gold { background: linear-gradient(180deg, #6e541c 0%, #4e3b12 100%); border-color: #eab308; color: #fff6d6; }
+.pf-btn-gold:hover { background: linear-gradient(180deg, #876722 0%, #614916 100%); }
+.pf-btn-green { background: linear-gradient(180deg, #25613d 0%, #194229 100%); border-color: #4ade80; color: #dcfce7; }
+.pf-btn-green:hover { background: linear-gradient(180deg, #2e784b 0%, #205435 100%); }
 
 .pf-hotbar {
   pointer-events: auto;
   position: fixed;
-  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 6px;
-  padding: 6px;
-  background: rgba(24, 20, 36, 0.92);
+  gap: 5px;
+  padding: 5px;
+  background: rgba(24, 20, 36, 0.94);
   border: 2px solid #8a74bd;
   border-radius: 8px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
@@ -162,8 +182,8 @@ const CSS = `
 }
 .pf-slot {
   position: relative;
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   background: #14111f;
   border: 2px solid #534673;
   border-radius: 6px;
@@ -181,14 +201,14 @@ const CSS = `
   position: absolute;
   top: 2px;
   left: 4px;
-  font-size: 10px;
+  font-size: 9px;
   color: #a99bc9;
 }
 .pf-slot-qty {
   position: absolute;
   right: 3px;
   bottom: 1px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   color: #fff;
   text-shadow: 1px 1px 0 #000;
@@ -216,31 +236,36 @@ const CSS = `
 }
 .pf-toast {
   position: fixed;
-  top: 66px;
+  top: 10px;
   left: 50%;
   transform: translateX(-50%);
-  padding: 8px 16px;
-  background: rgba(20, 17, 31, 0.96);
+  pointer-events: none;
+  z-index: 95;
+  padding: 6px 14px;
+  background: rgba(18, 14, 28, 0.96);
   border: 2px solid #facc15;
   border-radius: 8px;
-  font-size: 15px;
+  font-family: 'Pixelify Sans', monospace;
+  font-size: 13px;
   font-weight: 700;
+  color: #f4f1ea;
   text-align: center;
-  max-width: min(92vw, 460px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
-  z-index: 90;
+  max-width: min(92vw, 440px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
   display: none;
 }
 .pf-backdrop {
   pointer-events: auto;
   position: fixed;
   inset: 0;
-  background: rgba(8, 6, 14, 0.72);
+  background: rgba(8, 6, 14, 0.78);
   display: none;
   align-items: center;
   justify-content: center;
   padding: 12px;
-  z-index: 80;
+  z-index: 86;
+  font-family: 'Pixelify Sans', monospace;
+  color: #f4f1ea;
 }
 .pf-backdrop.is-open { display: flex; }
 .pf-modal {
@@ -263,19 +288,23 @@ const CSS = `
   border-bottom: 2px solid #594b7d;
 }
 .pf-modal-title {
-  font-size: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 17px;
   font-weight: 700;
   color: #fde047;
 }
 .pf-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 30px;
   height: 30px;
   background: #3b2a4a;
   color: #fff;
   border: 2px solid #a78bfa;
   border-radius: 6px;
-  font-size: 18px;
-  line-height: 1;
 }
 .pf-modal-body {
   padding: 12px 14px;
@@ -312,6 +341,9 @@ const CSS = `
   flex-wrap: wrap;
 }
 .pf-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 6px 12px;
   background: #262038;
   color: #d8d0eb;
@@ -342,12 +374,17 @@ const CSS = `
   border-color: #facc15;
   background: rgba(250, 204, 21, 0.08);
 }
-.pf-muted { color: #b7accf; font-size: 13px; }
+.pf-muted { color: #b7accf; font-size: 12px; }
+.pf-hearts { display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; }
 @media (max-width: 640px) {
-  .pf-hud { font-size: 12px; padding: 6px 8px; gap: 6px; }
-  .pf-btn { font-size: 12px; padding: 4px 7px; }
+  .pf-hud { font-size: 11px; padding: 5px 6px; gap: 4px; }
+  .pf-stats { gap: 4px; }
+  .pf-stat-chip { padding: 2px 5px; gap: 3px; }
+  .pf-bar { width: 32px; height: 7px; }
+  .pf-btn { font-size: 11px; padding: 3px 6px; gap: 3px; }
+  .pf-btn-icon-only { padding: 3px 5px; }
   .pf-slot { width: 40px; height: 40px; }
-  .pf-toast { top: 96px; font-size: 13px; }
+  .pf-toast { font-size: 12px; padding: 5px 10px; }
 }
 `;
 
@@ -366,9 +403,19 @@ function itemIconHtml(iconIndex: number): string {
 function npcGreeting(npc: NpcState): string {
   const hearts = Math.floor(npc.affinity / 10);
   if (hearts >= 7) return '«Лучший друг! Заходи почаще, всегда тебе рад(а)!»';
-  if (hearts >= 4) return '«Рад(а) тебя видеть! Как идут дела в саду и в шахте?»';
+  if (hearts >= 4) return '«Рад(а) тебя видеть! Как идут дела в саду и в карьере?»';
   if (hearts >= 2) return '«Привет! Чем могу помочь сегодня?»';
   return '«Добро пожаловать! Посмотри товары или загляни поболтать.»';
+}
+
+export function ensureTopDock(): HTMLDivElement {
+  const existing = document.getElementById('pf-top-dock');
+  if (existing instanceof HTMLDivElement) return existing;
+  const host = document.getElementById('ui-root') ?? document.body;
+  const dock = document.createElement('div');
+  dock.id = 'pf-top-dock';
+  host.appendChild(dock);
+  return dock;
 }
 
 export class SocialUiModule {
@@ -377,6 +424,7 @@ export class SocialUiModule {
   private readonly audio?: SocialAudioBridge;
   private readonly player?: SocialPlayerBridge;
 
+  private zone: ZoneId = 'village';
   private npcObjects: Array<Phaser.GameObjects.Image | Phaser.GameObjects.Text> = [];
   private unsubscribers: Array<() => void> = [];
 
@@ -423,6 +471,7 @@ export class SocialUiModule {
         this.openPanel(panel, contextId);
       }),
       eventBus.on('player:interact', ({ tileX, tileY }) => {
+        if (this.zone !== 'village') return;
         const npc = gameStore
           .get()
           .npcs.find((n) => Math.max(Math.abs(n.tileX - tileX), Math.abs(n.tileY - tileY)) <= 1);
@@ -438,6 +487,17 @@ export class SocialUiModule {
     this.scene.events.once(Phaser.Scenes.Events.DESTROY, this.destroy, this);
   }
 
+  setZone(zone: ZoneId): void {
+    this.zone = zone;
+    const visible = zone === 'village';
+    for (const obj of this.npcObjects) {
+      obj.setVisible(visible);
+    }
+    if (!visible && this.activePanel === 'npc') {
+      this.openPanel(null);
+    }
+  }
+
   private injectStyle(): void {
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement('style');
@@ -447,10 +507,14 @@ export class SocialUiModule {
   }
 
   private spawnNpcs(): void {
+    const visible = this.zone === 'village';
     for (const npc of gameStore.get().npcs) {
       const x = npc.tileX * TILE_SIZE + TILE_SIZE / 2;
       const y = npc.tileY * TILE_SIZE + TILE_SIZE / 2;
-      const spr = this.scene.add.image(x, y, 'characters', npc.spriteIndex).setDepth(9);
+      const spr = this.scene.add
+        .image(x, y, 'characters', npc.spriteIndex)
+        .setDepth(9)
+        .setVisible(visible);
       const label = this.scene.add
         .text(x, y - 10, npc.name, {
           fontFamily: 'monospace',
@@ -461,46 +525,61 @@ export class SocialUiModule {
         })
         .setOrigin(0.5, 1)
         .setResolution(4)
-        .setDepth(12);
+        .setDepth(12)
+        .setVisible(visible);
       this.npcObjects.push(spr, label);
     }
   }
 
   private mountDom(): void {
     const host = document.getElementById('ui-root') ?? document.body;
+    const dock = ensureTopDock();
+
+    const hudEl = document.createElement('div');
+    hudEl.className = 'pf-hud ui-interactive';
+    hudEl.id = 'pf-hud';
+
+    const toastEl = document.createElement('div');
+    toastEl.className = 'pf-toast';
+    toastEl.id = 'pf-toast';
+
+    // HUD идёт первым в общем верхнем стеке, чтобы никогда не накладываться на .pf2-bar
+    dock.prepend(hudEl);
+
     const layer = document.createElement('div');
     layer.id = 'social-ui-layer';
+    layer.innerHTML = `<div class="pf-hotbar ui-interactive" id="pf-hotbar"></div>`;
 
-    layer.innerHTML = `
-      <div class="pf-hud ui-interactive" id="pf-hud"></div>
-      <div class="pf-toast" id="pf-toast"></div>
-      <div class="pf-hotbar ui-interactive" id="pf-hotbar"></div>
-      <div class="pf-backdrop ui-interactive" id="pf-backdrop">
-        <div class="pf-modal" role="dialog" aria-modal="true">
-          <div class="pf-modal-head">
-            <div class="pf-modal-title" id="pf-modal-title"></div>
-            <button type="button" class="pf-close" id="pf-modal-close" aria-label="Закрыть">×</button>
-          </div>
-          <div class="pf-modal-body" id="pf-modal-body"></div>
+    const backdrop = document.createElement('div');
+    backdrop.className = 'pf-backdrop ui-interactive';
+    backdrop.id = 'pf-backdrop';
+    backdrop.innerHTML = `
+      <div class="pf-modal" role="dialog" aria-modal="true">
+        <div class="pf-modal-head">
+          <div class="pf-modal-title" id="pf-modal-title"></div>
+          <button type="button" class="pf-close" id="pf-modal-close" aria-label="Закрыть">${uiIcon('close_x', 14)}</button>
         </div>
+        <div class="pf-modal-body" id="pf-modal-body"></div>
       </div>
     `;
 
-    host.appendChild(layer);
+    // Модалка и тост монтируются прямо в #ui-root вне контекста #social-ui-layer,
+    // чтобы перекрывать #pf-top-dock (z-index: 66) и быть кликабельными на 390x844.
+    host.append(layer, backdrop, toastEl);
     this.layerEl = layer;
-    this.hudEl = layer.querySelector('#pf-hud');
+    this.hudEl = hudEl;
     this.hotbarEl = layer.querySelector('#pf-hotbar');
-    this.toastEl = layer.querySelector('#pf-toast');
-    this.backdropEl = layer.querySelector('#pf-backdrop');
-    this.modalTitleEl = layer.querySelector('#pf-modal-title');
-    this.modalBodyEl = layer.querySelector('#pf-modal-body');
+    this.toastEl = toastEl;
+    this.backdropEl = backdrop;
+    this.modalTitleEl = backdrop.querySelector('#pf-modal-title');
+    this.modalBodyEl = backdrop.querySelector('#pf-modal-body');
 
-    layer.querySelector('#pf-modal-close')?.addEventListener('click', () => this.openPanel(null));
+    backdrop.querySelector('#pf-modal-close')?.addEventListener('click', () => this.openPanel(null));
     this.backdropEl?.addEventListener('click', (e) => {
       if (e.target === this.backdropEl) this.openPanel(null);
     });
 
-    this.hudEl?.addEventListener('click', this.handleHudClick);
+    this.hudEl.addEventListener('click', this.handleHudClick);
     this.hotbarEl?.addEventListener('click', this.handleHotbarClick);
     this.modalBodyEl?.addEventListener('click', this.handleModalClick);
 
@@ -517,29 +596,30 @@ export class SocialUiModule {
     const energyPct = Math.round((s.player.energy / Math.max(1, s.player.maxEnergy)) * 100);
     const xpPct = Math.round((s.player.xp / Math.max(1, s.player.xpToNext)) * 100);
     const muted = this.audio?.isMuted() ?? false;
+    const dayIcon = s.time.hour >= 20 || s.time.hour < 6 ? uiIcon('moon', 13) : uiIcon('sun', 13);
 
     this.hudEl.innerHTML = `
       <div class="pf-stats">
-        <span class="pf-stat-chip"><strong>День ${s.time.day}</strong> · ${hh}:${mm}</span>
-        <span class="pf-stat-chip">${esc(className)} · Ур.${s.player.level}
+        <span class="pf-stat-chip">${dayIcon} <strong>День ${s.time.day}</strong> ${hh}:${mm}</span>
+        <span class="pf-stat-chip">${esc(className)} Ур.${s.player.level}
           <span class="pf-bar" title="Опыт: ${s.player.xp}/${s.player.xpToNext}">
             <span class="pf-bar-fill" style="width:${xpPct}%;background:#a855f7"></span>
           </span>
         </span>
-        <span class="pf-stat-chip">⚡ ${s.player.energy}/${s.player.maxEnergy}
+        <span class="pf-stat-chip">${uiIcon('energy', 13)} ${s.player.energy}/${s.player.maxEnergy}
           <span class="pf-bar">
             <span class="pf-bar-fill" style="width:${energyPct}%;background:#4ade80"></span>
           </span>
         </span>
-        <span class="pf-stat-chip" style="color:#fde047">🪙 <strong>${s.player.gold}g</strong></span>
+        <span class="pf-stat-chip" style="color:#fde047">${uiIcon('coin', 13)} <strong>${s.player.gold}g</strong></span>
       </div>
       <div class="pf-actions">
-        <button type="button" class="pf-btn" data-hud="inventory">Инвентарь</button>
-        <button type="button" class="pf-btn" data-hud="craft">Крафт</button>
-        <button type="button" class="pf-btn" data-hud="class">Классы</button>
-        <button type="button" class="pf-btn pf-btn-gold" data-hud="sleep">Спать ☀</button>
-        <button type="button" class="pf-btn" data-hud="save">Сохранить</button>
-        <button type="button" class="pf-btn" data-hud="mute" title="Звук">${muted ? '🔇' : '🔊'}</button>
+        <button type="button" class="pf-btn" data-hud="inventory" title="Инвентарь">${uiIcon('bag', 13)} Инв.</button>
+        <button type="button" class="pf-btn" data-hud="craft" title="Крафт">${uiIcon('anvil', 13)} Крафт</button>
+        <button type="button" class="pf-btn" data-hud="class" title="Классы">${uiIcon('star', 13)} Класс</button>
+        <button type="button" class="pf-btn pf-btn-gold" data-hud="sleep" title="Спать до утра">${uiIcon('moon', 13)} Спать</button>
+        <button type="button" class="pf-btn pf-btn-icon-only" data-hud="save" title="Сохранить" aria-label="Сохранить">${uiIcon('save', 14)}</button>
+        <button type="button" class="pf-btn pf-btn-icon-only" data-hud="mute" title="Звук" aria-label="Звук">${uiIcon(muted ? 'sound_off' : 'sound_on', 14)}</button>
       </div>
     `;
   }
@@ -587,15 +667,15 @@ export class SocialUiModule {
     if (!this.modalTitleEl || !this.modalBodyEl || !this.activePanel) return;
 
     if (this.activePanel === 'inventory') {
-      this.modalTitleEl.textContent = '🎒 Инвентарь';
+      this.modalTitleEl.innerHTML = `${uiIcon('bag', 18)} Инвентарь`;
       this.renderInventoryModal();
     } else if (this.activePanel === 'craft') {
-      this.modalTitleEl.textContent = '⚒ Ремёсла и крафт';
+      this.modalTitleEl.innerHTML = `${uiIcon('anvil', 18)} Ремёсла и крафт`;
       this.renderCraftModal();
     } else if (this.activePanel === 'npc') {
       this.renderNpcModal();
     } else if (this.activePanel === 'class') {
-      this.modalTitleEl.textContent = '★ Классы и навыки';
+      this.modalTitleEl.innerHTML = `${uiIcon('star', 18)} Классы и навыки`;
       this.renderClassModal();
     }
   }
@@ -626,7 +706,7 @@ export class SocialUiModule {
               <button type="button" class="pf-btn" data-equip="${index}">В руку</button>
               ${
                 item.energyRestore
-                  ? `<button type="button" class="pf-btn pf-btn-green" data-eat="${esc(item.id)}">Съесть +${item.energyRestore}⚡</button>`
+                  ? `<button type="button" class="pf-btn pf-btn-green" data-eat="${esc(item.id)}">Съесть +${item.energyRestore}${uiIcon('energy', 12)}</button>`
                   : ''
               }
             </div>
@@ -686,7 +766,8 @@ export class SocialUiModule {
 
     this.modalTitleEl.textContent = `${npc.name} — ${ROLE_LABELS[npc.role]}`;
     const hearts = Math.min(10, Math.floor(npc.affinity / 10));
-    const heartStr = '♥'.repeat(hearts) + '♡'.repeat(10 - hearts);
+    const heartStr =
+      uiIcon('heart_full', 12).repeat(hearts) + uiIcon('heart_empty', 12).repeat(10 - hearts);
 
     let tabBody = '';
     if (this.npcTab === 'buy') {
@@ -699,10 +780,10 @@ export class SocialUiModule {
           const trend = this.economy.getPriceTrend(itemId);
           const trendHtml =
             trend === 'up'
-              ? '<span style="color:#4ade80">▲</span>'
+              ? '<span style="color:#4ade80">[+]</span>'
               : trend === 'down'
-                ? '<span style="color:#f87171">▼</span>'
-                : '<span style="color:#9ca3af">•</span>';
+                ? '<span style="color:#f87171">[-]</span>'
+                : '<span style="color:#9ca3af">[=]</span>';
           const canBuy = s.player.gold >= price;
           return `
             <div class="pf-row">
@@ -782,7 +863,7 @@ export class SocialUiModule {
         <div class="pf-row-left">
           <span class="pf-npc-portrait" style="background-position:-${npc.spriteIndex * 48}px 0"></span>
           <div>
-            <div style="color:#f472b6;letter-spacing:1px">${heartStr} <span class="pf-muted">(${npc.affinity}/100)</span></div>
+            <div><span class="pf-hearts">${heartStr}</span> <span class="pf-muted">(${npc.affinity}/100)</span></div>
             <div style="margin-top:4px">${esc(npcGreeting(npc))}</div>
           </div>
         </div>
@@ -790,7 +871,7 @@ export class SocialUiModule {
       <div class="pf-tabs">
         <button type="button" class="pf-tab${this.npcTab === 'buy' ? ' is-active' : ''}" data-npc-tab="buy">Купить</button>
         <button type="button" class="pf-tab${this.npcTab === 'sell' ? ' is-active' : ''}" data-npc-tab="sell">Продать</button>
-        <button type="button" class="pf-tab${this.npcTab === 'gift' ? ' is-active' : ''}" data-npc-tab="gift">Подарить 🎁</button>
+        <button type="button" class="pf-tab${this.npcTab === 'gift' ? ' is-active' : ''}" data-npc-tab="gift">${uiIcon('gift', 13)} Подарить</button>
       </div>
       ${tabBody}
     `;
@@ -966,6 +1047,9 @@ export class SocialUiModule {
     this.unsubscribers = [];
     this.npcObjects.forEach((obj) => obj.destroy());
     this.npcObjects = [];
+    this.hudEl?.remove();
+    this.toastEl?.remove();
+    this.backdropEl?.remove();
     this.layerEl?.remove();
     this.layerEl = null;
     this.hudEl = null;

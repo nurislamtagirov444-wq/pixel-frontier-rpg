@@ -1,12 +1,16 @@
 // src/modules/social_ui/Sprint2UiModule.ts
-// Единое мобильное меню Спринта 2: Шахта-подземелье, Майнинг-ферма, Торговая империя,
-// Живая деревня (квесты/диалоги), Таланты/Дом/Достижения, Рыбалка, Погода и Музыка.
+// Панель мира и меню Спринта 2/v0.3:
+//  - Встроена прямо в общий flex-контейнер #pf-top-dock (НОЛЬ перекрытий с #pf-hud на телефоне);
+//  - НОЛЬ Unicode-эмодзи: все иконки из public/assets/ui_icons.png через uiIcon();
+//  - Честный геймплей: убран чит-заброс удочки из меню и телепорт в шахту из деревни.
 
 import Phaser from 'phaser';
 import { eventBus } from '../../shared/eventBus';
 import { gameStore } from '../../shared/gameState';
 import { ITEMS } from '../../shared/itemDatabase';
+import { uiIcon, type UiIconName } from '../../shared/uiIcons';
 import type { DungeonModule } from '../dungeon/DungeonModule';
+import type { ZoneId } from '../world/WorldModule';
 import { getSeasonLabelRu, getWeatherLabelRu, type WeatherModule } from '../weather/WeatherModule';
 import {
   GENERATORS,
@@ -21,6 +25,7 @@ import type { VillageLifeModule } from '../social/VillageLifeModule';
 import { HOME_TIERS, type HeroProgressModule, type Modifiers } from '../progression/HeroProgressModule';
 import { ROD_TIERS, type FishingModule } from '../fishing/FishingModule';
 import type { MusicModule } from '../audio/MusicModule';
+import { ensureTopDock } from './SocialUiModule';
 
 export interface Sprint2Services {
   dungeon: DungeonModule;
@@ -37,42 +42,70 @@ type TabId = 'village' | 'mining' | 'trade' | 'hero' | 'world';
 
 const STYLE_ID = 'pf-sprint2-ui-style';
 
+const ZONE_LABELS: Record<ZoneId, string> = {
+  village: 'Деревня',
+  quarry: 'Горный карьер',
+  dungeon: 'Подземелье',
+};
+
 const CSS = `
 .pf2-bar {
-  position: fixed;
-  top: 56px;
-  right: 8px;
-  z-index: 66;
+  position: static;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px 6px;
+  padding: 4px 8px;
+  background: rgba(20, 16, 32, 0.92);
+  border: 2px solid #594b7d;
+  border-radius: 7px;
   pointer-events: auto;
   font-family: 'Pixelify Sans', monospace;
 }
+.pf2-bar-left, .pf2-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
 .pf2-chip {
-  padding: 4px 8px;
-  background: rgba(24, 20, 36, 0.9);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  background: rgba(34, 28, 52, 0.92);
   color: #e2e8f0;
-  border: 2px solid #6366f1;
-  border-radius: 6px;
-  font-size: 12px;
+  border: 1px solid #6366f1;
+  border-radius: 5px;
+  font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
+}
+.pf2-chip-zone {
+  border-color: #38bdf8;
+  color: #bae6fd;
 }
 .pf2-btn {
-  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
   background: #312554;
   color: #fef08a;
   border: 2px solid #eab308;
   border-radius: 6px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
 }
 .pf2-btn:active { transform: scale(0.96); }
 .pf2-btn-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   padding: 4px 8px;
   font-size: 12px;
   background: #2b2342;
@@ -119,6 +152,14 @@ const CSS = `
   background: #261f38;
   border-bottom: 2px solid #594b7d;
 }
+.pf2-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fde047;
+}
 .pf2-tabs {
   display: flex;
   gap: 5px;
@@ -128,6 +169,9 @@ const CSS = `
   overflow-x: auto;
 }
 .pf2-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 5px 10px;
   background: #2a2240;
   color: #cbd5e1;
@@ -149,6 +193,9 @@ const CSS = `
   font-size: 13px;
 }
 .pf2-section {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 700;
   color: #fde047;
   margin-top: 2px;
@@ -166,9 +213,10 @@ const CSS = `
 }
 .pf2-muted { color: #b7accf; font-size: 12px; }
 @media (max-width: 640px) {
-  .pf2-bar { top: 88px; right: 6px; gap: 4px; }
-  .pf2-chip { font-size: 11px; padding: 3px 6px; }
-  .pf2-btn { font-size: 12px; padding: 4px 8px; }
+  .pf2-bar { padding: 3px 5px; gap: 3px 4px; }
+  .pf2-chip { font-size: 10px; padding: 2px 5px; }
+  .pf2-btn { font-size: 11px; padding: 3px 6px; }
+  .pf2-btn-sm { font-size: 11px; padding: 3px 6px; }
 }
 `;
 
@@ -186,7 +234,7 @@ function formatBonus(bonus: Partial<Modifiers>): string {
   if (bonus.oreYield) parts.push(`+${Math.round(bonus.oreYield * 100)}% руды`);
   if (bonus.sellPrice) parts.push(`+${Math.round(bonus.sellPrice * 100)}% продаж`);
   if (bonus.xp) parts.push(`+${Math.round(bonus.xp * 100)}% XP`);
-  if (bonus.maxEnergy) parts.push(`+${bonus.maxEnergy}⚡ макс.`);
+  if (bonus.maxEnergy) parts.push(`+${bonus.maxEnergy} макс. энергии`);
   return parts.join(', ');
 }
 
@@ -202,6 +250,7 @@ export class Sprint2UiModule {
   private readonly scene: Phaser.Scene;
   private readonly svc: Sprint2Services;
 
+  private zone: ZoneId = 'village';
   private barEl: HTMLDivElement | null = null;
   private backdropEl: HTMLDivElement | null = null;
   private tabsEl: HTMLDivElement | null = null;
@@ -236,6 +285,12 @@ export class Sprint2UiModule {
     this.scene.events.once(Phaser.Scenes.Events.DESTROY, this.destroy, this);
   }
 
+  setZone(zone: ZoneId): void {
+    this.zone = zone;
+    this.renderBar();
+    if (this.isOpen) this.renderBody();
+  }
+
   private injectStyle(): void {
     if (document.getElementById(STYLE_ID)) return;
     const style = document.createElement('style');
@@ -246,18 +301,26 @@ export class Sprint2UiModule {
 
   private mount(): void {
     const host = document.getElementById('ui-root') ?? document.body;
+    const dock = ensureTopDock();
 
     const bar = document.createElement('div');
     bar.className = 'pf2-bar ui-interactive';
     bar.addEventListener('click', this.handleBarClick);
+
+    const toastEl = dock.querySelector('#pf-toast');
+    if (toastEl) {
+      dock.insertBefore(bar, toastEl);
+    } else {
+      dock.appendChild(bar);
+    }
 
     const backdrop = document.createElement('div');
     backdrop.className = 'pf2-backdrop ui-interactive';
     backdrop.innerHTML = `
       <div class="pf2-modal" role="dialog" aria-modal="true">
         <div class="pf2-head">
-          <div style="font-size:17px;font-weight:700;color:#fde047">⚡ Мир Pixel Frontier v0.2</div>
-          <button type="button" class="pf2-btn-sm" data-s2-close="1">✕</button>
+          <div class="pf2-head-title">${uiIcon('world_map', 18)} Мир Pixel Frontier v0.3</div>
+          <button type="button" class="pf2-btn-sm" data-s2-close="1" aria-label="Закрыть">${uiIcon('close_x', 14)}</button>
         </div>
         <div class="pf2-tabs" id="pf2-tabs"></div>
         <div class="pf2-body" id="pf2-body"></div>
@@ -269,7 +332,7 @@ export class Sprint2UiModule {
     });
     backdrop.querySelector('[data-s2-close]')?.addEventListener('click', () => this.setOpen(false));
 
-    host.append(bar, backdrop);
+    host.append(backdrop);
     this.barEl = bar;
     this.backdropEl = backdrop;
     this.tabsEl = backdrop.querySelector('#pf2-tabs');
@@ -300,29 +363,35 @@ export class Sprint2UiModule {
     const musicOn = this.svc.music.isEnabled();
     const inDungeon = this.svc.dungeon.isActive();
     const title = this.svc.progress.getEquippedTitle();
+    const zoneLabel = inDungeon ? `Шахта эт.${this.svc.dungeon.getFloor()}` : ZONE_LABELS[this.zone];
 
     this.barEl.innerHTML = `
-      <span class="pf2-chip">${esc(seasonRu)} ${w.seasonDay}/14 · ${esc(weatherRu)}</span>
-      ${title ? `<span class="pf2-chip" style="border-color:#eab308;color:#fde047">★ ${esc(title)}</span>` : ''}
-      ${inDungeon ? `<button type="button" class="pf2-btn" data-bar="exit-dungeon">Выйти из шахты (Эт.${this.svc.dungeon.getFloor()})</button>` : ''}
-      <button type="button" class="pf2-btn" data-bar="open-menu">⚡ Меню мира</button>
-      <button type="button" class="pf2-btn-sm" data-bar="toggle-music" title="Музыка">${musicOn ? '🎵' : '🔇🎵'}</button>
+      <div class="pf2-bar-left">
+        <span class="pf2-chip pf2-chip-zone">${esc(zoneLabel)}</span>
+        <span class="pf2-chip">${esc(seasonRu)} ${w.seasonDay}/14 · ${esc(weatherRu)}</span>
+        ${title ? `<span class="pf2-chip" style="border-color:#eab308;color:#fde047">${uiIcon('trophy', 12)} ${esc(title)}</span>` : ''}
+      </div>
+      <div class="pf2-bar-right">
+        ${inDungeon ? `<button type="button" class="pf2-btn" data-bar="exit-dungeon">В карьер</button>` : ''}
+        <button type="button" class="pf2-btn" data-bar="open-menu">${uiIcon('world_map', 14)} Мир</button>
+        <button type="button" class="pf2-btn-sm" data-bar="toggle-music" title="Музыка" aria-label="Музыка">${uiIcon(musicOn ? 'music_on' : 'music_off', 14)}</button>
+      </div>
     `;
   }
 
   private renderTabs(): void {
     if (!this.tabsEl) return;
-    const tabs: ReadonlyArray<{ id: TabId; label: string }> = [
-      { id: 'village', label: '📜 Деревня' },
-      { id: 'mining', label: '⛏ Ферма' },
-      { id: 'trade', label: '💰 Биржа' },
-      { id: 'hero', label: '🏠 Герой' },
-      { id: 'world', label: '🎣 Рыбалка и Шахта' },
+    const tabs: ReadonlyArray<{ id: TabId; icon: UiIconName; label: string }> = [
+      { id: 'village', icon: 'quest_scroll', label: 'Деревня' },
+      { id: 'mining', icon: 'pickaxe', label: 'Ферма' },
+      { id: 'trade', icon: 'scales', label: 'Биржа' },
+      { id: 'hero', icon: 'house', label: 'Герой' },
+      { id: 'world', icon: 'rod', label: 'Рыбалка и Шахта' },
     ];
     this.tabsEl.innerHTML = tabs
       .map(
         (t) =>
-          `<button type="button" class="pf2-tab${this.activeTab === t.id ? ' is-active' : ''}" data-tab="${t.id}">${t.label}</button>`,
+          `<button type="button" class="pf2-tab${this.activeTab === t.id ? ' is-active' : ''}" data-tab="${t.id}">${uiIcon(t.icon, 14)} ${t.label}</button>`,
       )
       .join('');
   }
@@ -349,7 +418,7 @@ export class Sprint2UiModule {
           <div class="pf2-row">
             <div>
               <div><strong>${esc(q.title)}</strong> ${q.completed ? '<span style="color:#4ade80">[Выполнено]</span>' : ''}</div>
-              <div class="pf2-muted">Нужно: ${esc(itemName)} ×${q.quantity} · Награда: ${q.rewardGold}g, +${q.rewardXp} XP, +${q.rewardAffinity}♥</div>
+              <div class="pf2-muted">Нужно: ${esc(itemName)} ×${q.quantity} · Награда: ${q.rewardGold}g, +${q.rewardXp} XP, +${q.rewardAffinity} дружбы</div>
             </div>
             <button type="button" class="pf2-btn-sm pf2-btn-gold" data-quest="${esc(q.id)}" ${can ? '' : 'disabled'}>Сдать</button>
           </div>
@@ -376,20 +445,20 @@ export class Sprint2UiModule {
         return `
           <div class="pf2-row">
             <div style="flex:1;min-width:200px">
-              <div><strong>${esc(npc.name)}</strong> ${rel ? `· ${esc(rel.title)} (скидка ${rel.discountPercent}%)` : ''} ${bday ? '🎂 ДР!' : ''}</div>
+              <div><strong>${esc(npc.name)}</strong> ${rel ? `· ${esc(rel.title)} (скидка ${rel.discountPercent}%)` : ''} ${bday ? '<span style="color:#fde047">[День рождения]</span>' : ''}</div>
               ${dlg ? `<div class="pf2-muted" style="margin:3px 0">${esc(dlg.text)}</div>` : ''}
               <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px">${replies}</div>
             </div>
-            ${heartEv ? `<button type="button" class="pf2-btn-sm pf2-btn-gold" data-heart-npc="${esc(npc.id)}">♥ Событие (${heartEv.threshold})</button>` : ''}
+            ${heartEv ? `<button type="button" class="pf2-btn-sm pf2-btn-gold" data-heart-npc="${esc(npc.id)}">${uiIcon('heart_full', 12)} Событие (${heartEv.threshold})</button>` : ''}
           </div>
         `;
       })
       .join('');
 
     this.bodyEl.innerHTML = `
-      <div class="pf2-section">Ежедневная доска заказов (День ${day})</div>
+      <div class="pf2-section">${uiIcon('quest_scroll', 14)} Ежедневная доска заказов (День ${day})</div>
       ${questRows || '<div class="pf2-muted">Заказов пока нет.</div>'}
-      <div class="pf2-section">Жители деревни</div>
+      <div class="pf2-section">${uiIcon('heart_full', 14)} Жители деревни</div>
       ${npcRows}
     `;
   }
@@ -445,14 +514,14 @@ export class Sprint2UiModule {
     this.bodyEl.innerHTML = `
       <div class="pf2-row">
         <div>
-          <div><strong>⚡ Энергосеть:</strong> ${power.generated} / ${power.consumed} кВт (КПД ${Math.round(power.efficiency * 100)}%)</div>
+          <div>${uiIcon('energy', 13)} <strong>Энергосеть:</strong> ${power.generated} / ${power.consumed} кВт (КПД ${Math.round(power.efficiency * 100)}%)</div>
           <div class="pf2-muted">Прогноз добычи/день: ${esc(projSummary || 'пока нет буров')}</div>
         </div>
         <button type="button" class="pf2-btn-sm pf2-btn-green" data-collect-rigs="1">Собрать со всех буров</button>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">${genButtons}</div>
-      <div class="pf2-section">Авто-буры (${rigs.length})</div>
-      ${rigRows || '<div class="pf2-muted">Поставьте авто-бур в шахте (справа сверху), чтобы управлять им здесь.</div>'}
+      <div class="pf2-section">${uiIcon('pickaxe', 14)} Авто-буры (${rigs.length})</div>
+      ${rigRows || '<div class="pf2-muted">Идите через восточные ворота в горный карьер, чтобы добыть руду и поставить авто-буры.</div>'}
     `;
   }
 
@@ -517,7 +586,7 @@ export class Sprint2UiModule {
     this.bodyEl.innerHTML = `
       <div class="pf2-row">
         <div>
-          <div><strong>🏪 ${esc(stall.name)}</strong> (Tier ${stall.tier}, слотов ${listings.length}/${stall.slots})</div>
+          <div>${uiIcon('scales', 13)} <strong>${esc(stall.name)}</strong> (Tier ${stall.tier}, слотов ${listings.length}/${stall.slots})</div>
           <div class="pf2-muted">Событие рынка: <strong>${ev ? esc(ev.title) : 'Обычный день'}</strong> · Чистая прибыль: ${fin.netProfit}g</div>
         </div>
         ${nextTier ? `<button type="button" class="pf2-btn-sm pf2-btn-gold" data-up-stall="1">Улучшить (${nextTier.upgradeCost}g)</button>` : ''}
@@ -544,7 +613,7 @@ export class Sprint2UiModule {
         (t) => `
           <div class="pf2-row">
             <div>
-              <div><strong>${esc(t.name)}</strong> <span class="pf2-muted">[${t.branch}]</span> ${t.unlocked ? '<span style="color:#4ade80">✓</span>' : ''}</div>
+              <div><strong>${esc(t.name)}</strong> <span class="pf2-muted">[${t.branch}]</span> ${t.unlocked ? '<span style="color:#4ade80">[OK]</span>' : ''}</div>
               <div class="pf2-muted">${esc(formatBonus(t.bonus))}</div>
             </div>
             ${
@@ -583,7 +652,7 @@ export class Sprint2UiModule {
     this.bodyEl.innerHTML = `
       <div class="pf2-row">
         <div>
-          <div><strong>🏠 ${esc(home.tier.name)}</strong> (Ур. ${home.tier.level}/${HOME_TIERS.length})</div>
+          <div>${uiIcon('house', 14)} <strong>${esc(home.tier.name)}</strong> (Ур. ${home.tier.level}/${HOME_TIERS.length})</div>
           <div class="pf2-muted">Очки талантов: <strong>${pts}</strong> · Достижения: ${unlockedCount}/${achs.length}</div>
         </div>
         <div style="display:flex;gap:5px">
@@ -591,10 +660,10 @@ export class Sprint2UiModule {
           <button type="button" class="pf2-btn-sm" data-respec="1">Сброс (120g)</button>
         </div>
       </div>
-      ${titles.length > 0 ? `<div class="pf2-section">Титулы</div><div style="display:flex;gap:5px;flex-wrap:wrap">${titleBtns}</div>` : ''}
-      <div class="pf2-section">Мебель дома</div>
+      ${titles.length > 0 ? `<div class="pf2-section">${uiIcon('trophy', 14)} Титулы</div><div style="display:flex;gap:5px;flex-wrap:wrap">${titleBtns}</div>` : ''}
+      <div class="pf2-section">${uiIcon('house', 14)} Мебель дома</div>
       ${furnRows}
-      <div class="pf2-section">Дерево талантов (12)</div>
+      <div class="pf2-section">${uiIcon('star', 14)} Дерево талантов (12)</div>
       ${talentRows}
     `;
   }
@@ -613,7 +682,7 @@ export class Sprint2UiModule {
             <div><strong>${esc(fish.name)}</strong> ×${quantity} <span class="pf2-muted">(${fish.price}g)</span></div>
             ${
               fish.energyRestore > 0
-                ? `<button type="button" class="pf2-btn-sm pf2-btn-green" data-eat-fish="${esc(fish.id)}">Съесть +${fish.energyRestore}⚡</button>`
+                ? `<button type="button" class="pf2-btn-sm pf2-btn-green" data-eat-fish="${esc(fish.id)}">Съесть +${fish.energyRestore}${uiIcon('energy', 12)}</button>`
                 : ''
             }
           </div>
@@ -622,31 +691,29 @@ export class Sprint2UiModule {
       .join('');
 
     this.bodyEl.innerHTML = `
-      <div class="pf2-section">⚔ Процедурная шахта-подземелье (слаймы и редкая руда)</div>
+      <div class="pf2-section">${uiIcon('sword', 14)} Шахта и горный карьер</div>
       <div class="pf2-row">
         <div>
-          <div>${inDungeon ? `<strong>Вы на этаже ${this.svc.dungeon.getFloor()}</strong>` : '<strong>Вход в глубины шахты</strong>'}</div>
-          <div class="pf2-muted">Внутри бейте слаймов кнопкой E. Глубже этаж — больше железа и золота!</div>
+          <div>${inDungeon ? `<strong>Вы в подземелье на этаже ${this.svc.dungeon.getFloor()}</strong>` : '<strong>Отдельная горная локация</strong>'}</div>
+          <div class="pf2-muted">
+            ${
+              inDungeon
+                ? 'Поднимитесь по деревянной лестнице вверх (E), чтобы выйти в карьер, или спуститесь по каменной лестнице вниз.'
+                : 'Идите через восточные ворота деревни («В КАРЬЕР ->»). В карьере находятся жилы руды, место под буры и вход в подземелье.'
+            }
+          </div>
         </div>
-        <div style="display:flex;gap:5px">
-          ${
-            inDungeon
-              ? `<button type="button" class="pf2-btn-sm pf2-btn-gold" data-dungeon-next="1">Глубже (Эт.${this.svc.dungeon.getFloor() + 1})</button>
-                 <button type="button" class="pf2-btn-sm" data-dungeon-exit="1">Выйти</button>`
-              : `<button type="button" class="pf2-btn-sm pf2-btn-gold" data-dungeon-enter="1">Войти (Этаж 1)</button>`
-          }
-        </div>
+        ${inDungeon ? `<button type="button" class="pf2-btn-sm pf2-btn-gold" data-dungeon-exit="1">Выйти в карьер</button>` : ''}
       </div>
 
-      <div class="pf2-section">🎣 Рыбалка на пруду (тайлы x:22..26, y:13..16)</div>
+      <div class="pf2-section">${uiIcon('rod', 14)} Рыбалка на пруду</div>
       <div class="pf2-row">
         <div>
           <div><strong>${esc(rod.name)}</strong> (Тир ${rod.tier}/3)</div>
-          <div class="pf2-muted">Всего поймано: ${this.svc.fishing.getTotalCaught()} · Подойдите к пруду и нажмите E или кнопку справа</div>
+          <div class="pf2-muted">Всего поймано: ${this.svc.fishing.getTotalCaught()} · Подойдите к деревянному причалу или берегу пруда в деревне и нажмите E, глядя на воду.</div>
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
-          <button type="button" class="pf2-btn-sm pf2-btn-gold" data-fish-start="1">Забросить удочку</button>
-          ${nextRod ? `<button type="button" class="pf2-btn-sm" data-fish-up="1">Удочка Т${nextRod.tier} (${nextRod.upgradeGold}g)</button>` : ''}
+          ${nextRod ? `<button type="button" class="pf2-btn-sm pf2-btn-gold" data-fish-up="1">Удочка Т${nextRod.tier} (${nextRod.upgradeGold}g)</button>` : ''}
           ${bag.length > 0 ? `<button type="button" class="pf2-btn-sm pf2-btn-green" data-fish-sell="1">Продать всю рыбу</button>` : ''}
         </div>
       </div>
@@ -665,7 +732,6 @@ export class Sprint2UiModule {
       this.renderBar();
     } else if (act === 'exit-dungeon') {
       this.svc.dungeon.exit();
-      this.svc.music.playTrack('village_day');
       this.renderBar();
     }
   };
@@ -720,21 +786,9 @@ export class Sprint2UiModule {
       this.svc.progress.buyFurniture(btn.dataset.furn);
     } else if (btn.dataset.title) {
       this.svc.progress.equipTitle(btn.dataset.title);
-    } else if (btn.dataset.dungeonEnter) {
-      this.setOpen(false);
-      this.svc.dungeon.enter(1);
-      this.svc.music.playTrack('mine');
-    } else if (btn.dataset.dungeonNext) {
-      const next = this.svc.dungeon.getFloor() + 1;
-      this.setOpen(false);
-      this.svc.dungeon.enter(next);
     } else if (btn.dataset.dungeonExit) {
-      this.svc.dungeon.exit();
-      this.svc.music.playTrack('village_day');
-    } else if (btn.dataset.fishStart) {
       this.setOpen(false);
-      this.svc.fishing.openMinigame();
-      return;
+      this.svc.dungeon.exit();
     } else if (btn.dataset.fishUp) {
       this.svc.fishing.upgradeRod();
     } else if (btn.dataset.fishSell) {

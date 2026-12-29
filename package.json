@@ -1,6 +1,6 @@
 {
   "name": "pixel-frontier-rpg",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,7 @@
     "test:py": "pytest -v tests/python",
     "test:e2e": "playwright test",
     "check": "npm run lint && npm run build && npm run test && npm run test:py",
-    "assets": "python3 scripts/generate_tileset.py && python3 scripts/generate_sprites.py"
+    "assets": "python3 scripts/generate_tileset.py && python3 scripts/generate_sprites.py && python3 scripts/generate_ui_icons.py"
   },
   "dependencies": {
     "@fontsource/pixelify-sans": "^5.1.0",

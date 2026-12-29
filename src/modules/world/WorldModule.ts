@@ -1,98 +1,51 @@
 // src/modules/world/WorldModule.ts
 // Рабочий №1: Мир, тайловая карта, коллизии, станции крафта, подписи зон и цикл освещения.
 // Интегрировано Координатором: добавлено обновление размера оверлея освещения при resize окна.
+// Раскладки зон и порталы — в ZoneManager.ts.
 
 import Phaser from 'phaser';
 import { eventBus } from '../../shared/eventBus';
+import {
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  getPortal,
+  getZoneLayout,
+  groundAt,
+  isWaterTile,
+} from './ZoneManager';
+import type { GroundKind, PortalType, SolidKind, ZoneId, ZoneLayout } from './ZoneManager';
 
 export const TILE_SIZE = 16;
-export const MAP_WIDTH = 30;
-export const MAP_HEIGHT = 20;
-
-/** Прямоугольник в тайлах, границы включительно: [x1, y1, x2, y2]. */
-type Rect = readonly [number, number, number, number];
+export { MAP_WIDTH, MAP_HEIGHT };
+export type { ZoneId };
 
 const TILESET = 'tileset';
-const DEPTH = { ground: 0, solid: 3, label: 40, light: 50 } as const;
+const DEPTH = { ground: 0, decor: 1, solid: 3, label: 40, light: 50 } as const;
 
-const F = {
+const GROUND_FRAMES: Record<GroundKind, number> = {
   grass: 0,
   flower: 1,
   path: 2,
-  water: 3,
   stone: 6,
-  wall: 7,
-  roof: 8,
-  tree: 9,
-  fence: 15,
-  workbench: 16,
-  furnace: 17,
-  counter: 18,
-} as const;
+};
 
-const GARDEN: Rect = [4, 11, 11, 16];
-const QUARRY: Rect = [19, 3, 26, 8];
-const POND: Rect = [22, 13, 26, 16];
-const BORIS: Rect = [17, 6, 17, 6];
+const SOLID_STYLES: Record<SolidKind, { frame: number; tint?: number }> = {
+  water: { frame: 3 },
+  wall: { frame: 7 },
+  roof: { frame: 8 },
+  tree: { frame: 9 },
+  fence: { frame: 15 },
+  counter: { frame: 18 },
+  rock: { frame: 6, tint: 0x8a7a70 },
+};
 
-const PATHS: readonly Rect[] = [
-  [3, 9, 26, 9],
-  [14, 6, 14, 16],
-  [7, 10, 8, 10],
-];
-
-const SOLIDS: ReadonlyArray<{ frame: number; rects: readonly Rect[] }> = [
-  {
-    frame: F.tree,
-    rects: [
-      [0, 0, MAP_WIDTH - 1, 0],
-      [0, MAP_HEIGHT - 1, MAP_WIDTH - 1, MAP_HEIGHT - 1],
-      [0, 1, 0, MAP_HEIGHT - 2],
-      [MAP_WIDTH - 1, 1, MAP_WIDTH - 1, MAP_HEIGHT - 2],
-    ],
-  },
-  {
-    frame: F.fence,
-    rects: [
-      [3, 10, 3, 17],
-      [12, 11, 12, 17], // (12,10) свободен: спавн игрока
-      [4, 17, 11, 17],
-      [4, 10, 6, 10],
-      [9, 10, 11, 10],
-    ],
-  },
-  { frame: F.roof, rects: [[11, 3, 13, 4], [16, 3, 18, 4]] },
-  {
-    frame: F.wall,
-    rects: [[11, 5, 11, 5], [13, 5, 13, 5], [16, 5, 16, 5], [18, 5, 18, 5]],
-  },
-  { frame: F.counter, rects: [[12, 5, 12, 5], [17, 5, 17, 5]] },
-  { frame: F.water, rects: [POND] },
-];
-
+/** Станции есть только в деревне. */
 const STATIONS = [
-  { x: 15, y: 7, frame: F.workbench, contextId: 'workbench' },
-  { x: 18, y: 7, frame: F.furnace, contextId: 'furnace' },
+  { x: 15, y: 7, frame: 16, contextId: 'workbench' },
+  { x: 18, y: 7, frame: 17, contextId: 'furnace' },
 ] as const;
 
-/** Координаты центра подписи в тайлах. */
-const LABELS = [
-  { text: 'САД', x: 5.5, y: 10.5 },
-  { text: 'ЛАВКА', x: 12.5, y: 4 },
-  { text: 'КУЗНИЦА', x: 17.5, y: 4 },
-  { text: 'ШАХТА', x: 23, y: 2.5 },
-] as const;
-
-function inRect(x: number, y: number, [x1, y1, x2, y2]: Rect): boolean {
-  return x >= x1 && x <= x2 && y >= y1 && y <= y2;
-}
-
-function groundFrame(x: number, y: number): number {
-  if (inRect(x, y, QUARRY)) return F.stone;
-  if (PATHS.some((rect) => inRect(x, y, rect))) return F.path;
-  if (inRect(x, y, GARDEN)) return F.grass;
-  return (x * 7 + y * 13) % 11 === 0 ? F.flower : F.grass;
-}
+const BORIS = { x: 17, y: 6 } as const;
 
 function lightAt(hour: number): { color: number; alpha: number } {
   if (hour >= 6 && hour <= 8) return { color: 0xffd9a0, alpha: 0.1 };
@@ -108,7 +61,9 @@ export class WorldModule {
   public collisionLayer!: Phaser.Physics.Arcade.StaticGroup;
 
   private readonly scene: Phaser.Scene;
+  private zone: ZoneId = 'village';
   private map?: Phaser.Tilemaps.Tilemap;
+  private decor?: Phaser.GameObjects.Graphics;
   private overlay?: Phaser.GameObjects.Rectangle;
   private labels: Phaser.GameObjects.Text[] = [];
   private unsubscribers: Array<() => void> = [];
@@ -118,11 +73,9 @@ export class WorldModule {
   }
 
   create(): void {
-    this.createGround();
-    this.createSolids();
-    this.createLabels();
+    this.collisionLayer = this.scene.physics.add.staticGroup();
     this.createLighting();
-    this.setupBounds();
+    this.renderZone();
 
     this.unsubscribers = [
       eventBus.on('player:interact', ({ tileX, tileY }) => {
@@ -136,9 +89,46 @@ export class WorldModule {
     this.scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this);
   }
 
+  setZone(zone: ZoneId): void {
+    if (zone === this.zone) return;
+    this.zone = zone;
+    // До create() (и после shutdown) только запоминаем зону.
+    if (this.overlay) this.renderZone();
+  }
+
+  getZone(): ZoneId {
+    return this.zone;
+  }
+
+  isWaterTile(tileX: number, tileY: number): boolean {
+    return isWaterTile(this.zone, tileX, tileY);
+  }
+
+  getPortalAt(tileX: number, tileY: number): PortalType | null {
+    return getPortal(this.zone, tileX, tileY)?.type ?? null;
+  }
+
+  private renderZone(): void {
+    this.collisionLayer.clear(true, true);
+    this.clearVisuals();
+
+    const layout = getZoneLayout(this.zone);
+    this.overlay?.setVisible(layout !== null);
+    if (!layout) return; // данж: поверхность скрыта полностью
+
+    this.createGround();
+    this.createSolids(layout);
+    this.createDecor(layout);
+    this.createLabels(layout);
+    this.setupBounds();
+  }
+
   private createGround(): void {
     const data = Array.from({ length: MAP_HEIGHT }, (_row, y) =>
-      Array.from({ length: MAP_WIDTH }, (_cell, x) => groundFrame(x, y)),
+      Array.from(
+        { length: MAP_WIDTH },
+        (_cell, x) => GROUND_FRAMES[groundAt(this.zone, x, y) ?? 'grass'],
+      ),
     );
     this.map = this.scene.make.tilemap({
       data,
@@ -153,35 +143,96 @@ export class WorldModule {
     this.map.createLayer(0, tileset, 0, 0)?.setDepth(DEPTH.ground);
   }
 
-  private createSolids(): void {
-    this.collisionLayer = this.scene.physics.add.staticGroup();
-
-    for (const { frame, rects } of SOLIDS) {
+  private createSolids(layout: ZoneLayout): void {
+    for (const { kind, rects } of layout.solids) {
+      const { frame, tint } = SOLID_STYLES[kind];
       for (const [x1, y1, x2, y2] of rects) {
         for (let y = y1; y <= y2; y += 1) {
           for (let x = x1; x <= x2; x += 1) {
-            this.addSolid(x, y, frame);
+            const solid = this.addSolid(x, y, frame);
+            if (tint !== undefined) solid.setTint(tint);
           }
         }
       }
     }
-    for (const { x, y, frame } of STATIONS) {
-      this.addSolid(x, y, frame);
+    if (this.zone === 'village') {
+      for (const { x, y, frame } of STATIONS) {
+        this.addSolid(x, y, frame);
+      }
     }
   }
 
-  private addSolid(x: number, y: number, frame: number): void {
+  private addSolid(x: number, y: number, frame: number): Phaser.Physics.Arcade.Sprite {
     const solid = this.collisionLayer.create(
       (x + 0.5) * TILE_SIZE,
       (y + 0.5) * TILE_SIZE,
       TILESET,
       frame,
     ) as Phaser.Physics.Arcade.Sprite;
-    solid.setDepth(DEPTH.solid);
+    return solid.setDepth(DEPTH.solid);
   }
 
-  private createLabels(): void {
-    this.labels = LABELS.map(({ text, x, y }) =>
+  /** Деревянный причал, пороги порталов и тёмный вход в пещеру с факелами (без коллизий). */
+  private createDecor({ pier, cave, portals }: ZoneLayout): void {
+    const g = this.scene.add.graphics().setDepth(DEPTH.decor);
+
+    for (const [x1, y1, x2, y2] of pier) {
+      const left = x1 * TILE_SIZE;
+      const top = y1 * TILE_SIZE;
+      const width = (x2 - x1 + 1) * TILE_SIZE;
+      const height = (y2 - y1 + 1) * TILE_SIZE;
+      g.fillStyle(0x9a6b3a).fillRect(left, top, width, height);
+      g.fillStyle(0xb6824b);
+      for (let y = top + 1; y < top + height; y += 4) {
+        g.fillRect(left + 1, y, width - 2, 2);
+      }
+      g.fillStyle(0x5c3b1e);
+      for (let y = top + 3; y < top + height; y += 4) {
+        g.fillRect(left, y, width, 1);
+      }
+      g.fillRect(left, top, 2, height).fillRect(left + width - 2, top, 2, height);
+      // Столбики причала у воды
+      g.fillStyle(0x3f2713)
+        .fillRect(left + width - 2, top - 1, 3, 3)
+        .fillRect(left + width - 2, top + height - 2, 3, 3);
+    }
+
+    // Мягкий золотистый порог на порталах переходов между деревней и карьером
+    for (const portal of portals) {
+      if (portal.to === 'dungeon') continue;
+      const px = portal.x * TILE_SIZE;
+      const py = portal.y * TILE_SIZE;
+      g.fillStyle(0xfacc15, 0.24).fillRect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2);
+      g.lineStyle(1, 0xfde047, 0.65).strokeRect(px + 1.5, py + 1.5, TILE_SIZE - 3, TILE_SIZE - 3);
+    }
+
+    if (cave) {
+      const cx = cave.x * TILE_SIZE;
+      const cy = cave.y * TILE_SIZE;
+      // Деревянные подпорки и тёмная арка пещеры
+      g.fillStyle(0x09060d).fillRoundedRect(cx + 1, cy, TILE_SIZE - 2, TILE_SIZE, {
+        tl: 7,
+        tr: 7,
+        bl: 0,
+        br: 0,
+      });
+      g.fillStyle(0x6b4423)
+        .fillRect(cx, cy, 2, TILE_SIZE)
+        .fillRect(cx + TILE_SIZE - 2, cy, 2, TILE_SIZE)
+        .fillRect(cx, cy, TILE_SIZE, 2);
+      // Тёплое свечение факелов по бокам входа
+      g.fillStyle(0xffa94d, 0.28)
+        .fillCircle(cx - 2, cy + 7, 7)
+        .fillCircle(cx + TILE_SIZE + 2, cy + 7, 7);
+      g.fillStyle(0xffd43b, 0.95)
+        .fillRect(cx - 3, cy + 6, 2, 2)
+        .fillRect(cx + TILE_SIZE + 1, cy + 6, 2, 2);
+    }
+    this.decor = g;
+  }
+
+  private createLabels({ labels }: ZoneLayout): void {
+    this.labels = labels.map(({ text, x, y }) =>
       this.scene.add
         .text(x * TILE_SIZE, y * TILE_SIZE, text, {
           fontFamily: 'monospace',
@@ -222,7 +273,7 @@ export class WorldModule {
   }
 
   private openStation(tileX: number, tileY: number): void {
-    if (inRect(tileX, tileY, BORIS) || inRect(tileX, tileY, QUARRY)) return;
+    if (this.zone !== 'village' || (tileX === BORIS.x && tileY === BORIS.y)) return;
 
     const station = STATIONS.find(
       ({ x, y }) => Math.max(Math.abs(x - tileX), Math.abs(y - tileY)) <= 1,
@@ -232,16 +283,22 @@ export class WorldModule {
     }
   }
 
+  private clearVisuals(): void {
+    this.map?.destroy();
+    this.map = undefined;
+    this.decor?.destroy();
+    this.decor = undefined;
+    this.labels.forEach((label) => label.destroy());
+    this.labels = [];
+  }
+
   private shutdown(): void {
     this.scene.scale.off(Phaser.Scale.Events.RESIZE, this.resizeOverlay, this);
     this.unsubscribers.forEach((unsubscribe) => unsubscribe());
     this.unsubscribers = [];
-    this.labels.forEach((label) => label.destroy());
-    this.labels = [];
+    this.clearVisuals();
     this.overlay?.destroy();
     this.overlay = undefined;
     this.collisionLayer.destroy(true);
-    this.map?.destroy();
-    this.map = undefined;
   }
 }

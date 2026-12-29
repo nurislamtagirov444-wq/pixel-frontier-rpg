@@ -166,6 +166,11 @@ export class WeatherModule {
     }
   }
 
+  setVisible(visible: boolean): void {
+    this.graphics?.setVisible(visible);
+    if (!visible) this.graphics?.clear();
+  }
+
   /** Phaser's delta is in milliseconds. All effects are local to the overlay. */
   update(delta: number): void {
     const graphics = this.graphics;

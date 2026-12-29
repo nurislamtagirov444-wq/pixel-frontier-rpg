@@ -1,6 +1,7 @@
 // src/modules/fishing/FishingModule.ts
-// Рыбалка на пруду (тайлы x: 22..26, y: 13..16) с сенсорной DOM-мини-игрой и садком.
+// Реалистичная рыбалка строго у воды пруда (x: 22..26, y: 13..16) с леской, поплавком и всплесками.
 
+import type Phaser from 'phaser';
 import { eventBus } from '../../shared/eventBus';
 import { gameStore } from '../../shared/gameState';
 
@@ -31,6 +32,12 @@ export interface FishCatch {
   readonly quantity: number;
 }
 
+export interface FishingOptions {
+  scene?: Phaser.Scene;
+  canFishAt?: (tileX: number, tileY: number) => boolean;
+  canFishHere?: (tileX: number, tileY: number) => boolean;
+}
+
 interface StoredFishingState {
   rodTier: number;
   bag: Record<string, number>;
@@ -53,21 +60,23 @@ export const ROD_TIERS: readonly RodTier[] = [
 ];
 
 const POND = { x1: 22, y1: 13, x2: 26, y2: 16 } as const;
+const TILE_SIZE = 16;
 const CAST_ENERGY_COST = 5;
 const STYLE_ID = 'pf-fishing-style';
 
 const FISHING_CSS = `
 .pf-fish-overlay {
-  position: fixed; inset: 0; z-index: 88; display: flex; align-items: center; justify-content: center;
-  background: rgba(8, 12, 24, 0.72); pointer-events: auto; font-family: 'Pixelify Sans', monospace;
+  position: fixed; inset: 0; z-index: 88; display: flex; align-items: flex-end; justify-content: center;
+  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  background: rgba(8, 12, 24, 0.36); pointer-events: auto; font-family: 'Pixelify Sans', monospace;
 }
 .pf-fish-box {
-  width: min(92vw, 340px); background: #161d2e; border: 3px solid #38bdf8; border-radius: 10px;
-  padding: 14px; color: #f4f1ea; text-align: center; box-shadow: 0 10px 28px rgba(0,0,0,0.65);
+  width: min(92vw, 340px); background: rgba(22, 29, 46, 0.96); border: 3px solid #38bdf8; border-radius: 10px;
+  padding: 12px 14px; color: #f4f1ea; text-align: center; box-shadow: 0 10px 28px rgba(0,0,0,0.65);
 }
 .pf-fish-track {
   position: relative; height: 26px; background: #0c1220; border: 2px solid #475569;
-  border-radius: 6px; margin: 14px 0; overflow: hidden;
+  border-radius: 6px; margin: 12px 0; overflow: hidden;
 }
 .pf-fish-zone {
   position: absolute; top: 0; bottom: 0; background: rgba(74, 222, 128, 0.42);
@@ -77,38 +86,76 @@ const FISHING_CSS = `
   position: absolute; top: 0; bottom: 0; width: 6px; background: #fde047;
   transform: translateX(-50%); box-shadow: 0 0 8px #fde047;
 }
+.pf-fish-actions {
+  display: flex; gap: 8px;
+}
 .pf-fish-pull {
-  width: 100%; padding: 12px; font-size: 17px; font-weight: 700; border-radius: 8px;
+  flex: 1; padding: 11px; font-size: 16px; font-weight: 700; border-radius: 8px;
   background: #0284c7; color: #fff; border: 2px solid #7dd3fc; cursor: pointer;
 }
-.pf-fish-pull:active { transform: scale(0.97); }
+.pf-fish-cancel {
+  padding: 11px 14px; font-size: 14px; font-weight: 700; border-radius: 8px;
+  background: #334155; color: #e2e8f0; border: 2px solid #64748b; cursor: pointer;
+}
+.pf-fish-pull:active, .pf-fish-cancel:active { transform: scale(0.97); }
 `;
 
-export function isNearPond(tileX: number, tileY: number): boolean {
+/** Strictly returns true ONLY for water tiles inside the village pond. */
+export function isWaterTile(tileX: number, tileY: number): boolean {
   return (
-    tileX >= POND.x1 - 1 &&
-    tileX <= POND.x2 + 1 &&
-    tileY >= POND.y1 - 1 &&
-    tileY <= POND.y2 + 1
+    Number.isInteger(tileX) &&
+    Number.isInteger(tileY) &&
+    tileX >= POND.x1 &&
+    tileX <= POND.x2 &&
+    tileY >= POND.y1 &&
+    tileY <= POND.y2
   );
 }
 
+/** Returns true when standing on dry shore immediately adjacent to pond water. */
+export function isOnPondShore(tileX: number, tileY: number): boolean {
+  if (isWaterTile(tileX, tileY)) return false;
+  return (
+    isWaterTile(tileX + 1, tileY) ||
+    isWaterTile(tileX - 1, tileY) ||
+    isWaterTile(tileX, tileY + 1) ||
+    isWaterTile(tileX, tileY - 1)
+  );
+}
+
+/** Backwards-compatible alias: checks whether a tile is valid pond water to cast into. */
+export function isNearPond(tileX: number, tileY: number): boolean {
+  return isWaterTile(tileX, tileY);
+}
+
 export class FishingModule {
+  private readonly scene?: Phaser.Scene;
+  private readonly canFishAtFn?: (tileX: number, tileY: number) => boolean;
+  private readonly canFishHereFn?: (tileX: number, tileY: number) => boolean;
+
   private state: StoredFishingState = { rodTier: 1, bag: {}, totalCaught: 0 };
   private unsubscribers: Array<() => void> = [];
   private overlayEl: HTMLDivElement | null = null;
+  private bobberGfx: Phaser.GameObjects.Graphics | null = null;
   private rafId = 0;
   private cursorPos = 0.5;
   private cursorDir = 1;
   private lastFrameMs = 0;
+  private activeWaterTile: { x: number; y: number } | null = null;
+
+  constructor(options: FishingOptions = {}) {
+    this.scene = options.scene;
+    this.canFishAtFn = options.canFishAt;
+    this.canFishHereFn = options.canFishHere;
+  }
 
   create(): void {
     this.destroy();
     this.load();
     this.unsubscribers = [
       eventBus.on('player:interact', ({ tileX, tileY }) => {
-        if (this.isNearPond(tileX, tileY)) {
-          this.openMinigame();
+        if (this.canCastInto(tileX, tileY)) {
+          this.openMinigame(tileX, tileY);
         }
       }),
     ];
@@ -130,8 +177,23 @@ export class FishingModule {
     }
   }
 
+  /** Checks that target tile is actual pond water and player is standing on adjacent dry shore. */
+  canCastInto(targetTileX: number, targetTileY: number): boolean {
+    if (this.canFishHereFn && !this.canFishHereFn(targetTileX, targetTileY)) return false;
+    const waterAllowed = this.canFishAtFn
+      ? this.canFishAtFn(targetTileX, targetTileY)
+      : isWaterTile(targetTileX, targetTileY);
+    if (!waterAllowed) return false;
+
+    const p = gameStore.get().player;
+    const playerTileX = Math.floor(p.x / TILE_SIZE);
+    const playerTileY = Math.floor(p.y / TILE_SIZE);
+    const manhattan = Math.abs(playerTileX - targetTileX) + Math.abs(playerTileY - targetTileY);
+    return !isWaterTile(playerTileX, playerTileY) && manhattan <= 2;
+  }
+
   isNearPond(tileX: number, tileY: number): boolean {
-    return isNearPond(tileX, tileY);
+    return isWaterTile(tileX, tileY);
   }
 
   getRodTier(): RodTier {
@@ -174,7 +236,7 @@ export class FishingModule {
     const rod = this.getRodTier();
     const inZone = Math.abs(cursorPos - 0.5) <= rod.zoneHalfWidth;
     if (!inZone) {
-      eventBus.emit('toast:show', { text: 'Рыба сорвалась! Попробуйте поймать зелёную зону.', color: '#fbbf24' });
+      eventBus.emit('toast:show', { text: 'Рыба сорвалась! Поймайте бегунок в зелёной зоне.', color: '#fbbf24' });
       return null;
     }
 
@@ -242,12 +304,26 @@ export class FishingModule {
     });
     this.save();
     gameStore.save();
-    eventBus.emit('toast:show', { text: `Съедено: ${fish.name} (+${fish.energyRestore}⚡)`, color: '#4ade80' });
+    eventBus.emit('toast:show', { text: `Съедено: ${fish.name} (+${fish.energyRestore} энергии)`, color: '#4ade80' });
     return true;
   }
 
-  openMinigame(): boolean {
+  /** Opens the fishing minigame ONLY if targeting a valid water tile from the pond shore. */
+  openMinigame(targetTileX?: number, targetTileY?: number): boolean {
     if (typeof document === 'undefined' || this.overlayEl) return false;
+
+    if (
+      targetTileX === undefined ||
+      targetTileY === undefined ||
+      !this.canCastInto(targetTileX, targetTileY)
+    ) {
+      eventBus.emit('toast:show', {
+        text: 'Подойдите к берегу пруда и повернитесь к воде!',
+        color: '#fbbf24',
+      });
+      return false;
+    }
+
     if (gameStore.get().player.energy < CAST_ENERGY_COST) {
       eventBus.emit('toast:show', { text: 'Недостаточно энергии для рыбалки!', color: '#f87171' });
       return false;
@@ -260,6 +336,8 @@ export class FishingModule {
       document.head.appendChild(st);
     }
 
+    this.activeWaterTile = { x: targetTileX, y: targetTileY };
+
     const rod = this.getRodTier();
     const zoneLeft = (0.5 - rod.zoneHalfWidth) * 100;
     const zoneWidth = rod.zoneHalfWidth * 200;
@@ -268,13 +346,16 @@ export class FishingModule {
     overlay.className = 'pf-fish-overlay ui-interactive';
     overlay.innerHTML = `
       <div class="pf-fish-box">
-        <div style="font-size:17px;font-weight:700;color:#7dd3fc">🎣 Рыбалка — ${rod.name}</div>
-        <div style="font-size:12px;color:#94a3b8;margin-top:4px">Нажмите «Подсечь!» в зелёной зоне</div>
+        <div style="font-size:16px;font-weight:700;color:#7dd3fc">Рыбалка — ${rod.name}</div>
+        <div style="font-size:12px;color:#94a3b8;margin-top:4px">Нажмите «Подсечь» в зелёной зоне</div>
         <div class="pf-fish-track">
           <div class="pf-fish-zone" style="left:${zoneLeft}%;width:${zoneWidth}%"></div>
           <div class="pf-fish-cursor" id="pf-fish-cursor" style="left:50%"></div>
         </div>
-        <button type="button" class="pf-fish-pull" id="pf-fish-pull">Подсечь! (E / Тап)</button>
+        <div class="pf-fish-actions">
+          <button type="button" class="pf-fish-pull" id="pf-fish-pull">Подсечь (E / Тап)</button>
+          <button type="button" class="pf-fish-cancel" id="pf-fish-cancel">Отмена</button>
+        </div>
       </div>
     `;
 
@@ -292,9 +373,14 @@ export class FishingModule {
     };
 
     overlay.querySelector('#pf-fish-pull')?.addEventListener('click', pull);
+    overlay.querySelector('#pf-fish-cancel')?.addEventListener('click', () => this.closeMinigame());
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) this.closeMinigame();
     });
+
+    if (this.scene?.add) {
+      this.bobberGfx = this.scene.add.graphics().setDepth(11);
+    }
 
     const tick = (now: number): void => {
       if (!this.overlayEl) return;
@@ -310,6 +396,7 @@ export class FishingModule {
       }
       const cur = this.overlayEl.querySelector<HTMLElement>('#pf-fish-cursor');
       if (cur) cur.style.left = `${(this.cursorPos * 100).toFixed(1)}%`;
+      this.drawBobber(now);
       this.rafId = window.requestAnimationFrame(tick);
     };
     this.rafId = window.requestAnimationFrame(tick);
@@ -321,8 +408,36 @@ export class FishingModule {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
+    this.bobberGfx?.destroy();
+    this.bobberGfx = null;
+    this.activeWaterTile = null;
     this.overlayEl?.remove();
     this.overlayEl = null;
+  }
+
+  private drawBobber(nowMs: number): void {
+    if (!this.bobberGfx || !this.activeWaterTile) return;
+    const p = gameStore.get().player;
+    const bx = (this.activeWaterTile.x + 0.5) * TILE_SIZE;
+    const by = (this.activeWaterTile.y + 0.5) * TILE_SIZE + Math.sin(nowMs * 0.008) * 1.5;
+
+    this.bobberGfx.clear();
+    // Fishing line from hero hand to bobber
+    this.bobberGfx.lineStyle(1, 0xe2e8f0, 0.85);
+    this.bobberGfx.beginPath();
+    this.bobberGfx.moveTo(p.x, p.y - 3);
+    this.bobberGfx.lineTo(bx, by - 1);
+    this.bobberGfx.strokePath();
+
+    // Expanding water ripple ring
+    const ripplePhase = (nowMs % 900) / 900;
+    const radius = 2 + ripplePhase * 5;
+    this.bobberGfx.lineStyle(1, 0xbae6fd, (1 - ripplePhase) * 0.8);
+    this.bobberGfx.strokeCircle(bx, by + 1, radius);
+
+    // Pixel bobber (red top, white bottom)
+    this.bobberGfx.fillStyle(0xef4444, 1).fillRect(bx - 1.5, by - 2, 3, 2);
+    this.bobberGfx.fillStyle(0xffffff, 1).fillRect(bx - 1.5, by, 3, 1.5);
   }
 
   private pickFish(rng: () => number, rareBonus: number): FishType {

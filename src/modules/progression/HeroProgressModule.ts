@@ -62,7 +62,7 @@ interface ProgressState {
 
 const STORAGE_KEY = 'pixel_frontier_progress_v1';
 const RESPEC_COST = 120;
-const TOAST_PREFIX = '🏆';
+const TOAST_PREFIX = 'Достижение:';
 
 function talent(
   id: string,

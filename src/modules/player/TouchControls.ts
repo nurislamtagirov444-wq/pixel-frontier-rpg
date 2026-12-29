@@ -1,4 +1,6 @@
 // src/modules/player/TouchControls.ts
+import { uiIcon, type UiIconName } from '../../shared/uiIcons';
+
 export type TouchDirection = 'up' | 'down' | 'left' | 'right';
 
 type PanelName = 'inventory' | 'craft' | 'class';
@@ -29,10 +31,10 @@ const DPAD: ReadonlyArray<{ dir: TouchDirection; label: string; title: string }>
   { dir: 'down', label: '↓', title: 'Вниз' },
 ];
 
-const PANELS: ReadonlyArray<{ panel: PanelName; label: string; title: string }> = [
-  { panel: 'inventory', label: '🎒', title: 'Инвентарь' },
-  { panel: 'craft', label: '⚒', title: 'Крафт' },
-  { panel: 'class', label: '★', title: 'Класс' },
+const PANELS: ReadonlyArray<{ panel: PanelName; icon: UiIconName; title: string }> = [
+  { panel: 'inventory', icon: 'bag', title: 'Инвентарь' },
+  { panel: 'craft', icon: 'anvil', title: 'Крафт' },
+  { panel: 'class', icon: 'star', title: 'Класс' },
 ];
 
 const CSS = `
@@ -41,31 +43,30 @@ const CSS = `
 .touch-controls, .touch-controls * { box-sizing: border-box; user-select: none;
   -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
 .tc-dpad, .tc-actions, .tc-minis { pointer-events: none !important; }
-.tc-dpad, .tc-actions { position: absolute; bottom: calc(80px + env(safe-area-inset-bottom, 0px)); }
+.tc-dpad, .tc-actions { position: absolute; bottom: calc(74px + env(safe-area-inset-bottom, 0px)); }
 .tc-dpad { left: calc(var(--tc-side) + env(safe-area-inset-left, 0px)); display: grid;
   grid-template: repeat(3, var(--tc-pad)) / repeat(3, var(--tc-pad)); }
 .tc-actions { right: calc(var(--tc-side) + env(safe-area-inset-right, 0px)); display: flex;
-  flex-direction: column; align-items: flex-end; gap: 12px; }
+  flex-direction: column; align-items: flex-end; gap: 10px; }
 .tc-minis { display: flex; gap: 8px; }
 .tc-btn { pointer-events: auto !important; display: flex; align-items: center;
   justify-content: center; margin: 0; padding: 0; color: #f5e6c0; cursor: pointer;
-  background: rgba(20, 22, 34, 0.5); border: 2px solid rgba(255, 215, 120, 0.4);
+  background: rgba(20, 22, 34, 0.58); border: 2px solid rgba(255, 215, 120, 0.45);
   font: bold 22px/1 monospace; outline: none; -webkit-tap-highlight-color: transparent; }
-.tc-btn.is-active { background: rgba(255, 205, 90, 0.6); color: #1c1508; }
+.tc-btn.is-active { background: rgba(255, 205, 90, 0.65); color: #1c1508; }
 .tc-up { grid-area: 1 / 2; border-radius: 10px 10px 0 0; }
 .tc-left { grid-area: 2 / 1; border-radius: 10px 0 0 10px; }
 .tc-right { grid-area: 2 / 3; border-radius: 0 10px 10px 0; }
 .tc-down { grid-area: 3 / 2; border-radius: 0 0 10px 10px; }
-.tc-mini { width: var(--tc-mini); height: var(--tc-mini); border-radius: 50%; font-size: 20px; }
-.tc-interact { width: var(--tc-act); height: var(--tc-act); border-radius: 50%; font-size: 30px;
+.tc-mini { width: var(--tc-mini); height: var(--tc-mini); border-radius: 50%; }
+.tc-interact { width: var(--tc-act); height: var(--tc-act); border-radius: 50%; font-size: 28px;
   color: #3a2600; border: 3px solid #fff0b0; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
   background: radial-gradient(circle at 35% 30%, #ffe89a, #e6ac2c 60%, #a86f10); }
 .tc-interact.is-active { background: #ffe89a; transform: scale(0.93); }
 @media (max-width: 768px) {
   .touch-controls { --tc-pad: 44px; --tc-act: 64px; --tc-mini: 40px; --tc-side: 12px; }
   .tc-btn { font-size: 19px; }
-  .tc-mini { font-size: 17px; }
-  .tc-interact { font-size: 25px; }
+  .tc-interact { font-size: 24px; }
 }`;
 
 export class TouchControls {
@@ -94,10 +95,12 @@ export class TouchControls {
     }
 
     const minis = this.createBox('tc-minis');
-    for (const { panel, label, title } of PANELS) {
-      minis.append(this.createButton('tc-mini', label, title, signal, null, () => {
-        this.callbacks.onOpenPanel?.(panel);
-      }));
+    for (const { panel, icon, title } of PANELS) {
+      minis.append(
+        this.createButton('tc-mini', '', title, signal, null, () => {
+          this.callbacks.onOpenPanel?.(panel);
+        }, uiIcon(icon, 20)),
+      );
     }
 
     const actions = this.createBox('tc-actions');
@@ -148,14 +151,19 @@ export class TouchControls {
 
   private createButton(
     className: string, label: string, title: string, signal: AbortSignal,
-    dir: TouchDirection | null, onPress?: () => void,
+    dir: TouchDirection | null, onPress?: () => void, htmlContent?: string,
   ): HTMLButtonElement {
     const el = document.createElement('button');
     el.type = 'button';
     el.tabIndex = -1;
     el.className = `tc-btn ${className}`;
-    el.textContent = label;
+    if (htmlContent) {
+      el.innerHTML = htmlContent;
+    } else {
+      el.textContent = label;
+    }
     el.setAttribute('aria-label', title);
+    el.setAttribute('title', title);
 
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
